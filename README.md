@@ -1,10 +1,22 @@
 # Nexaris — public CI runner, private source
 
-This repository contains **no Nexaris source code, compiled IPA, Nyxian binaries, or private build logs**. It only holds a narrowly scoped GitHub Actions workflow to use public macOS runners for compiling the user's own private `SeanEmcee/Nexaris` project.
+This repository contains **no Nexaris source code, compiled IPA, Nyxian binaries, or private build logs**. It holds GitHub Actions workflows for the private `SeanEmcee/Nexaris` project.
 
 The original Nexaris repository and all of its history remain private. Its Nyxian integration has redistribution restrictions, so no compiled app or private source should be uploaded to a public artifact, public cache, or release.
 
-## Workflow
+## Procursus worker test IPA
+
+1. Open [Nexaris Procursus unsigned test IPA](https://github.com/SeanEmcee/Nexaris-public-build/actions/workflows/nexaris-procursus.yml). As the repository owner, select **Run workflow** on **main**.
+2. The macOS job checks private access, verifies the pinned source revision and runs the private project's source, compile and package checks with Xcode 26.6. The job checks both worker architectures and compares the archive against the verified app before delivery.
+3. Open [private Nexaris drafts](https://github.com/SeanEmcee/Nexaris/releases) and find the run number. A successful draft includes the unsigned IPA, SHA-256 checksum, verification reports and logs. A failed build can leave a diagnostics-only draft. Keep both kinds of draft private.
+
+The build uses the private source and output credentials described below. Prefer repository-scoped tokens. No signing credentials are required. The public run shows stage outcomes. Detailed build logs and binaries stay out of public artifacts and caches.
+
+When the source branch advances, review the private commit and its build steps. In the private checkout, calculate `git rev-parse HEAD | shasum -a 256` and update `REVISION_PIN` in the Procursus workflow. The only automatic launch is an owner push to main that changes this workflow and uses the exact build request commit message in its job condition.
+
+This development build tests the worker and dependency planning. Publishing a release requires separate signing, device testing and redistribution review.
+
+## Original Nyxian workflow
 
 [Open GitHub Actions](https://github.com/SeanEmcee/Nexaris-public-build/actions/workflows/nexaris-private-compile.yml)
 
