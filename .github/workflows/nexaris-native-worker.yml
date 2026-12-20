@@ -117,8 +117,46 @@ jobs:
           fi
           (( ${#files[@]} > 0 )) || exit 1
           tag="native-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          gh release create "$tag" "${files[@]}" --repo "$PRIVATE_REPO" --draft --target "$(git rev-parse HEAD)" \
+          if ! gh release create "$tag" "${files[@]}" --repo "$PRIVATE_REPO" --draft --target "$(git rev-parse HEAD)" \
             --title "Nexaris native + Procursus $kind #$GITHUB_RUN_ID" \
-            --notes "Private $kind output from $(git rev-parse HEAD). For SideStore choose the SideStore IPA and register each extension separately. The Native-Procursus IPA requires a signer with ExtensionKit support. Device signing and ROM boot unverified." >/dev/null 2>&1 ||
-            { echo "::error::Could not save the private draft. Check output permissions."; exit 1; }
+            --notes "Private $kind output from $(git rev-parse HEAD). For SideStore choose the SideStore IPA and register each extension separately. The Native-Procursus IPA requires a signer with ExtensionKit support. Device signing and ROM boot unverified." >/dev/null 2>&1; then
+            # An upload can finish after the client loses its response. Never
+            # publish or replace a draft, and never print private API output.
+            echo "::warning::Upload returned an error. Checking private draft integrity."
+            verified=false
+            for delay in 0 5 15; do
+              sleep "$delay"
+              if python3 - "$tag" "$(git rev-parse HEAD)" "${files[@]}" 2>/dev/null <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          tag, commit, *files = sys.argv[1:]
+          def api(suffix):
+              return json.loads(subprocess.check_output(
+                  ["gh", "api", "repos/" + os.environ["PRIVATE_REPO"] + suffix]))
+          if api("")["private"] is not True:
+              sys.exit(1)
+          draft, = (r for r in api("/releases?per_page=30") if r["tag_name"] == tag)
+          if draft["draft"] is not True or draft["target_commitish"] != commit:
+              sys.exit(1)
+          assets = draft["assets"]
+          expected = {pathlib.Path(f).name: pathlib.Path(f) for f in files}
+          if len(assets) != len(files) or {a["name"] for a in assets} != expected.keys():
+              sys.exit(1)
+          for asset in assets:
+              path = expected[asset["name"]]
+              if asset["state"] != "uploaded" or asset["size"] != path.stat().st_size:
+                  sys.exit(1)
+              with path.open("rb") as stream:
+                  if asset["digest"] != "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest():
+                      sys.exit(1)
+          PY
+              then
+                verified=true
+                break
+              fi
+            done
+            if [[ "$verified" != true ]]; then
+              echo "::error::Could not verify the private draft and every expected asset."
+              exit 1
+            fi
+          fi
           echo "Saved a private $kind draft."
