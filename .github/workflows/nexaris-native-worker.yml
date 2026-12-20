@@ -26,7 +26,7 @@ jobs:
     env:
       PRIVATE_REPO: SeanEmcee/Nexaris
       # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
-      REVISION_PIN: f18a5c926be62baeb07597181d9135eb4063c0f7a1e2fc020cb5e9708d0238c6
+      REVISION_PIN: 7a5ebbdfdf5dc3ab2e7b2d60d0683d207d13c5f3c1a6b4b7b1e458bcc5e327c1
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       GIT_TERMINAL_PROMPT: '0'
     steps:
@@ -83,7 +83,7 @@ jobs:
         working-directory: source
         run: bash scripts/build_nexaris_combined.sh compile > build/Actions-compile.log 2>&1
 
-      - name: Verify native libraries, worker and exact archive contents
+      - name: Verify full and SideStore packages against the native build
         working-directory: source
         id: package
         run: |
@@ -91,6 +91,7 @@ jobs:
           bash scripts/build_nexaris_combined.sh package > build/Actions-package.log 2>&1
           cd build
           shasum -a 256 -c Nexaris-Native-Procursus-private-unsigned.ipa.sha256 >/dev/null
+          shasum -a 256 -c Nexaris-SideStore-private-unsigned.ipa.sha256 >/dev/null
 
       - name: Save diagnostics and verified IPA only as a private draft
         if: always() && !cancelled() && steps.source.outcome == 'success'
@@ -103,12 +104,12 @@ jobs:
           test "$(gh api "repos/$PRIVATE_REPO" --jq .private 2>/dev/null)" = true
           test "$(git rev-parse HEAD | shasum -a 256 | cut -d' ' -f1)" = "$REVISION_PIN"
           files=()
-          for path in build/Actions-{setup,source,compile,package}.log build/combined-{app,package}.json; do
+          for path in build/Actions-{setup,source,compile,package}.log build/combined-{app,package}.json build/sidestore-package.json; do
             if [[ -s "$path" && ! -L "$path" ]]; then files+=("$path"); fi
           done
           kind=diagnostics
           if [[ "$PACKAGE_RESULT" == success ]]; then
-            for path in build/Nexaris-Native-Procursus-private-unsigned.ipa{,.sha256}; do
+            for path in build/Nexaris-{SideStore,Native-Procursus}-private-unsigned.ipa{,.sha256}; do
               test -s "$path" && test ! -L "$path"
               files+=("$path")
             done
@@ -118,6 +119,6 @@ jobs:
           tag="native-worker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           gh release create "$tag" "${files[@]}" --repo "$PRIVATE_REPO" --draft --target "$(git rev-parse HEAD)" \
             --title "Nexaris native + Procursus $kind #$GITHUB_RUN_ID" \
-            --notes "Private $kind output from $(git rev-parse HEAD). Unsigned development guest. Device signing, ROM boot and isolation unverified." >/dev/null 2>&1 ||
+            --notes "Private $kind output from $(git rev-parse HEAD). For SideStore choose the SideStore IPA and register each extension separately. The Native-Procursus IPA requires a signer with ExtensionKit support. Device signing and ROM boot unverified." >/dev/null 2>&1 ||
             { echo "::error::Could not save the private draft. Check output permissions."; exit 1; }
           echo "Saved a private $kind draft."
