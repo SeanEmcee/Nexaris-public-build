@@ -1,0 +1,137 @@
+name: Nexaris Procursus unsigned test IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/nexaris-procursus.yml]
+
+permissions: {}
+concurrency:
+  group: nexaris-procursus-private
+  cancel-in-progress: false
+
+jobs:
+  worker:
+    if: >-
+      github.repository == 'SeanEmcee/Nexaris-public-build' &&
+      github.ref == 'refs/heads/main' && github.actor == 'SeanEmcee' &&
+      github.triggering_actor == 'SeanEmcee' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.head_commit.message == 'ci: build reviewed Nexaris Procursus test IPA')
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRIVATE_REPO: SeanEmcee/Nexaris
+      # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
+      REVISION_PIN: c516977ca11b096853190c585ac45f2c6843266cf0a551256a4696b07cfe7b53
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Confirm private draft destination
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_OUTPUT_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::Private output credential missing"; exit 1; }
+          test "$(gh api "repos/$PRIVATE_REPO" --jq '.private and .permissions.push' 2>/dev/null)" = true ||
+            { echo "::error::Cannot confirm private repository write access"; exit 1; }
+
+      - name: Fetch and verify reviewed source without storing credentials
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_SOURCE_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN" || { echo "::error::Private source credential missing"; exit 1; }
+          git init -q source
+          cd source
+          git remote add origin "https://github.com/$PRIVATE_REPO.git"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --quiet --no-tags --depth=1 origin refs/heads/test/nyxian-01162 >/dev/null 2>&1 ||
+            { echo "::error::Private fetch failed. Check source access and branch."; exit 1; }
+          unset GH_TOKEN
+          test "$(git rev-parse FETCH_HEAD | shasum -a 256 | cut -d' ' -f1)" = "$REVISION_PIN" ||
+            { echo "::error::Private branch changed. Review the revision before updating the pin."; exit 1; }
+          git checkout --quiet --detach FETCH_HEAD >/dev/null 2>&1
+
+      - name: Prepare Xcode and the private build plan
+        working-directory: source
+        run: |
+          set -euo pipefail
+          umask 077
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          mkdir -p build
+          git submodule update --init --recursive > build/Actions-setup.log 2>&1
+          python3 -m venv "$RUNNER_TEMP/plan"
+          "$RUNNER_TEMP/plan/bin/python" -m pip install --only-binary=:all: --no-deps --disable-pip-version-check PyYAML==6.0.3
+          # Reuse the exact private source, compile and packaging steps.
+          cat > "$RUNNER_TEMP/plan/run.py" <<'PY'
+          import os, subprocess, sys, yaml
+          from pathlib import Path
+          job = yaml.safe_load(Path("codemagic.yaml").read_text())["workflows"]["nexaris-procursus-worker-unsigned"]
+          env = dict(os.environ, **job["environment"]["vars"])
+          env["CM_COMMIT"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if len(job["scripts"]) != 3 or job["environment"]["xcode"] != "26.6":
+              sys.exit("Unexpected build plan")
+          step = job["scripts"][int(sys.argv[1])]["script"]
+          sys.exit(subprocess.run(["bash", "-euo", "pipefail", "-c", step], env=env).returncode)
+          PY
+
+      - name: Verify source and both worker architectures
+        working-directory: source
+        run: '"$RUNNER_TEMP/plan/bin/python" "$RUNNER_TEMP/plan/run.py" 0 > build/Actions-source.log 2>&1'
+
+      - name: Compile unsigned Release and verify five extensions
+        working-directory: source
+        run: '"$RUNNER_TEMP/plan/bin/python" "$RUNNER_TEMP/plan/run.py" 1 > build/Actions-compile.log 2>&1'
+
+      - name: Compare packaged files and verify checksum
+        working-directory: source
+        id: package
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/plan/bin/python" "$RUNNER_TEMP/plan/run.py" 2 > build/Actions-package.log 2>&1
+          cd build
+          shasum -a 256 -c Nexaris-Procursus-unsigned.ipa.sha256 >/dev/null
+          python3 - <<'PY' >> Actions-package.log 2>&1
+          import json, subprocess
+          from pathlib import Path
+          app, pkg = [json.loads(Path("Procursus-" + key + ".json").read_text()) for key in ("app", "package")]
+          assert pkg == dict(app, payload_compared=True) and pkg["payload_compared"] is True
+          assert pkg["revision"] == subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert len(pkg["extensions"]) == 5 and pkg["signed"] is False
+          PY
+
+      - name: Save diagnostics and verified IPA only as a private draft
+        if: always() && !cancelled() && steps.source.outcome == 'success'
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_OUTPUT_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+          PACKAGE_RESULT: ${{ steps.package.outcome }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$PRIVATE_REPO" --jq .private 2>/dev/null)" = true
+          test "$(git rev-parse HEAD | shasum -a 256 | cut -d' ' -f1)" = "$REVISION_PIN"
+          files=()
+          for path in build/Actions-{setup,source,compile,package}.log build/Procursus-{source,compile}.log build/Procursus-{app,package}.json; do
+            if [[ -s "$path" && ! -L "$path" ]]; then files+=("$path"); fi
+          done
+          kind=diagnostics
+          if [[ "$PACKAGE_RESULT" == success ]]; then
+            for path in build/Nexaris-Procursus-unsigned.ipa{,.sha256}; do
+              test -s "$path" && test ! -L "$path"
+              files+=("$path")
+            done
+            kind=unsigned-test
+          fi
+          (( ${#files[@]} > 0 )) || exit 1
+          tag="procursus-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" "${files[@]}" --repo "$PRIVATE_REPO" --draft --target "$(git rev-parse HEAD)" \
+            --title "Nexaris Procursus $kind #$GITHUB_RUN_ID" \
+            --notes "Private $kind output from $(git rev-parse HEAD). Device signing and testing pending." >/dev/null 2>&1 ||
+            { echo "::error::Could not save the private draft. Check output permissions."; exit 1; }
+          echo "Saved a private $kind draft."
