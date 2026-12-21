@@ -19,7 +19,7 @@ jobs:
     env:
       PRIVATE_REPO: SeanEmcee/Nexaris
       # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
-      REVISION_PIN: 0f86d7f22dbf3421175befc90c22958bffe8c0b76d2704a88bed1d99070bbd6e
+      REVISION_PIN: ca13dcf9d940a121ba2886ec8fff23fb71b651a5590c9799cbc2b528dc0e2fbf
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       GIT_TERMINAL_PROMPT: '0'
     steps:
@@ -61,6 +61,8 @@ jobs:
           done
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           bash scripts/check_nexaris_first_party.sh --apple > "$RUNNER_TEMP/worker-source.log" 2>&1
+          bash scripts/check_nexaris_console_simulator.sh >> "$RUNNER_TEMP/worker-source.log" 2>&1
+          echo 'iOS simulator native command checks passed.'
           echo 'Apple SDK source checks passed. No app or IPA generated.'
       - name: Retain failed diagnostics only in the private project
         if: failure() && steps.source.outcome == 'success' && steps.tests.outcome == 'failure'
