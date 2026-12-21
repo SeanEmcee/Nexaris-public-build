@@ -1,0 +1,78 @@
+name: Nexaris private worker Apple SDK checks
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: nexaris-apple-source-only
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.repository == 'SeanEmcee/Nexaris-public-build' &&
+      github.ref == 'refs/heads/main' && github.actor == 'SeanEmcee' &&
+      github.triggering_actor == 'SeanEmcee'
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRIVATE_REPO: SeanEmcee/Nexaris
+      # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
+      REVISION_PIN: 190fb793362f52fe45e9dbd8ec25fcb37be056eb0b66b264a18d6f2e8a000995
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Use the validated Python 3.12 series
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify reviewed source without storing credentials
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_SOURCE_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN" || { echo "::error::Private source credential missing"; exit 1; }
+          git init -q source
+          cd source
+          git remote add origin "https://github.com/$PRIVATE_REPO.git"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --quiet --no-tags --depth=1 origin refs/heads/test/nyxian-01162 >/dev/null 2>&1 ||
+            { echo "::error::Private fetch failed. Check source access and branch."; exit 1; }
+          unset GH_TOKEN
+          test "$(git rev-parse FETCH_HEAD | shasum -a 256 | cut -d' ' -f1)" = "$REVISION_PIN" ||
+            { echo "::error::Private branch changed. Review the revision before updating the pin."; exit 1; }
+          git checkout --quiet --detach FETCH_HEAD >/dev/null 2>&1
+
+
+      - name: Verify Apple SDK and run isolated source checks
+        id: tests
+        working-directory: source
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          for tool in openssl@3 zstd; do
+            brew list --versions "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          bash scripts/check_nexaris_first_party.sh --apple > "$RUNNER_TEMP/worker-source.log" 2>&1
+          echo 'Apple SDK source checks passed. No app or IPA generated.'
+      - name: Retain failed diagnostics only in the private project
+        if: failure() && steps.source.outcome == 'success' && steps.tests.outcome == 'failure'
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_OUTPUT_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/worker-source.log"
+          test -f "$log" && test ! -L "$log" || exit 0
+          test "$(gh api "repos/$PRIVATE_REPO" --jq '.private and .permissions.push' 2>/dev/null)" = true
+          test "$(git rev-parse HEAD | shasum -a 256 | cut -d' ' -f1)" = "$REVISION_PIN"
+          tag="worker-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" "$log" --repo "$PRIVATE_REPO" --draft --target "$(git rev-parse HEAD)" \
+            --title "Private Apple SDK diagnostic #$GITHUB_RUN_ID" --notes 'Source checks only.' >/dev/null 2>&1
