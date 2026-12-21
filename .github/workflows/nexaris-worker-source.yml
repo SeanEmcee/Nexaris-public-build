@@ -1,6 +1,11 @@
 name: Nexaris private worker Apple SDK checks
 on:
   workflow_dispatch:
+    inputs:
+      signed_workspace:
+        description: Also start the signed worker in iOS Simulator
+        type: boolean
+        default: false
 permissions: {}
 concurrency:
   group: nexaris-apple-source-only
@@ -19,7 +24,7 @@ jobs:
     env:
       PRIVATE_REPO: SeanEmcee/Nexaris
       # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
-      REVISION_PIN: 240791ca1cda3a866cde64f541be58d981317a68c19a9c2951c0652180b396f0
+      REVISION_PIN: 7af32d08de0ac97cc2958e2d466d0ed2573ad94f80fc5021e56ebf97ff19a8fc
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       GIT_TERMINAL_PROMPT: '0'
     steps:
@@ -46,6 +51,53 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD >/dev/null 2>&1
 
 
+      - name: Identify the pinned test input
+        if: inputs.signed_workspace
+        working-directory: source
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 scripts/nexaris_simulator_image.py --identity > "$RUNNER_TEMP/worker-id" 2>/dev/null
+          grep -Eq '^worker-input-v[0-9]+-[a-f0-9]{16}$' "$RUNNER_TEMP/worker-id"
+      - name: Fetch the private test input
+        if: inputs.signed_workspace
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_OUTPUT_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(gh api "repos/$PRIVATE_REPO" --jq .private 2>/dev/null)" = true
+          tag="$(cat "$RUNNER_TEMP/worker-id")"
+          python3 - "$tag" "$RUNNER_TEMP/worker.gz" 2>/dev/null <<'PY'
+          import base64, hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+          repo = 'repos/' + os.environ['PRIVATE_REPO']
+          def get(route):
+              return json.loads(subprocess.check_output(['gh', 'api', repo + route]))
+          draft, = [d for d in get('/releases?per_page=100') if d['draft'] and d['tag_name'] == sys.argv[1]]
+          output = Path(sys.argv[2])
+          if draft['assets']:
+              asset, = draft['assets']
+              assert asset['name'] == 'Procursus.nxfs.gz' and 0 < asset['size'] <= 272629764
+              with output.open('xb') as stream:
+                  subprocess.run(['gh','api',repo + '/releases/assets/' + str(asset['id']),
+                                  '-H','Accept: application/octet-stream'], stdout=stream, check=True)
+          else:
+              transfer = json.loads(draft['body'].splitlines()[-1])
+              assert 1 <= len(transfer['parts']) <= 64
+              digest = hashlib.sha256()
+              with output.open('xb') as stream:
+                  for part in transfer['parts']:
+                      assert re.fullmatch('[0-9a-f]{40}', part)
+                      blob = get('/git/blobs/' + part)
+                      assert blob['encoding'] == 'base64' and blob['sha'] == part
+                      data = base64.b64decode(blob['content'])
+                      assert 0 < len(data) <= 4194304
+                      digest.update(data)
+                      stream.write(data)
+              assert digest.hexdigest() == transfer['sha256']
+          PY
+
       - name: Verify Apple SDK and run isolated source checks
         id: tests
         working-directory: source
@@ -60,10 +112,35 @@ jobs:
             brew list --versions "$tool" >/dev/null 2>&1 || brew install "$tool"
           done
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
-          bash scripts/check_nexaris_first_party.sh --apple > "$RUNNER_TEMP/worker-source.log" 2>&1
+          : > "$RUNNER_TEMP/worker-source.log"
+          if [[ "${{ inputs.signed_workspace }}" == true ]]; then
+            python3 scripts/nexaris_simulator_image.py --stage "$RUNNER_TEMP/worker.gz" >> "$RUNNER_TEMP/worker-source.log" 2>&1
+            export NEXARIS_SIGNED_USERSPACE=1
+          fi
+          bash scripts/check_nexaris_first_party.sh --apple >> "$RUNNER_TEMP/worker-source.log" 2>&1
           bash scripts/check_nexaris_console_simulator.sh >> "$RUNNER_TEMP/worker-source.log" 2>&1
+          if [[ "${{ inputs.signed_workspace }}" == true ]]; then
+            grep -qx 'PASS signed guest in six simulator processes' "$RUNNER_TEMP/worker-source.log"
+            echo 'Signed worker startup passed in six simulator processes.'
+          fi
           echo 'iOS simulator native command checks passed.'
           echo 'Apple SDK source checks passed. No app or IPA generated.'
+      - name: Preserve the verified input only on the existing private draft
+        if: inputs.signed_workspace && success()
+        env:
+          GH_TOKEN: ${{ secrets.NEXARIS_PRIVATE_OUTPUT_TOKEN || secrets.NEXARIS_UPSTREAM_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(gh api "repos/$PRIVATE_REPO" --jq .private 2>/dev/null)" = true
+          tag="$(cat "$RUNNER_TEMP/worker-id")"
+          count="$(gh api "repos/$PRIVATE_REPO/releases?per_page=100" 2>/dev/null |
+            jq -er --arg tag "$tag" '.[] | select(.draft and .tag_name == $tag) | .assets | length')"
+          if [[ "$count" == 0 ]]; then
+            mv "$RUNNER_TEMP/worker.gz" "$RUNNER_TEMP/Procursus.nxfs.gz"
+            gh release upload "$tag" "$RUNNER_TEMP/Procursus.nxfs.gz" --repo "$PRIVATE_REPO" >/dev/null 2>&1
+          fi
+
       - name: Retain failed diagnostics only in the private project
         if: failure() && steps.source.outcome == 'success' && steps.tests.outcome == 'failure'
         working-directory: source
