@@ -19,7 +19,7 @@ jobs:
     env:
       PRIVATE_REPO: SeanEmcee/Nexaris
       # SHA-256 of the reviewed private revision (git rev-parse HEAD | shasum -a 256).
-      REVISION_PIN: ca13dcf9d940a121ba2886ec8fff23fb71b651a5590c9799cbc2b528dc0e2fbf
+      REVISION_PIN: f4227b5b18b9576ad9853a2db1a94951f1b8ec1b3a5b26c05dddad9ae398f533
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       GIT_TERMINAL_PROMPT: '0'
     steps:
