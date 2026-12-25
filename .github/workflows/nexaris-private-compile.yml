@@ -156,7 +156,7 @@ jobs:
       github.event.head_commit.message == 'ci: launch one private Nexaris build'))
     needs: private-preflight
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NEXARIS_ENABLE_NATIVE_NYXIAN: "1"
       NEXARIS_ENABLE_NATIVE_LIVEPROCESS: "0"
@@ -209,9 +209,10 @@ jobs:
       # proprietary compiler artifacts and Xcode outputs must not enter
       # a publicly accessible repository cache or Actions artifact.
       - name: Restore public Cargo dependencies
+        id: public_cargo_cache
         uses: actions/cache/restore@v4
         with:
-          key: nexaris-public-crates-x266-v1-${{ github.run_id }}
+          key: nexaris-public-crates-x266-v1-51843491730
           restore-keys: |
             nexaris-public-crates-x266-v1-
           path: ~/.cargo/registry
@@ -308,11 +309,11 @@ jobs:
             > Nexaris-Nyxian-private-unsigned.ipa.sha256 )
           echo "Verified unsigned IPA packaged locally, NOT publicly published."
       - name: Save only public Cargo crate downloads for later jobs
-        if: always()
+        if: always() && steps.public_cargo_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          key: nexaris-public-crates-x266-v1-${{ github.run_id }}
+          key: nexaris-public-crates-x266-v1-51843491730
           path: ~/.cargo/registry
       # DO NOT upload private logs or IPA as public Actions artifacts.
       # Store them as a DRAFT release of the original PRIVATE repository.
