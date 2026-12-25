@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           # Fail closed if the reviewed private branch moves before this run.
-          test "$(git rev-parse HEAD | sha256sum | cut -d' ' -f1)" = "f4920984859a7d2f05dd70449a6631970a3fd53011403ec8c8dda462faf34b9d" || {
+          test "$(git rev-parse HEAD | sha256sum | cut -d' ' -f1)" = "eb02d18f30d26f59eba827760fc7b4d6a8d2ed87f3cc022cd234d773727364f5" || {
               echo "::error::Private revision differs from approved source."
               exit 1
           }
@@ -325,7 +325,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api repos/SeanEmcee/Nexaris --jq .private 2>/dev/null)" = true || exit 1
-          test "$(git rev-parse HEAD | shasum -a 256 | cut -d' ' -f1)" = "f4920984859a7d2f05dd70449a6631970a3fd53011403ec8c8dda462faf34b9d" || exit 1
+          test "$(git rev-parse HEAD | shasum -a 256 | cut -d' ' -f1)" = "eb02d18f30d26f59eba827760fc7b4d6a8d2ed87f3cc022cd234d773727364f5" || exit 1
           files=()
           for f in \
             build/Nexaris-metal.log \
